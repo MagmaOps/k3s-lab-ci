@@ -1,0 +1,81 @@
+# .github/workflows/habit-tracker-publish.yaml
+#
+# Builds and pushes the habit-tracker image to Docker Hub as <version> + latest,
+# where <version> is the newTag pinned in the app repo's k8s/base/kustomization.yaml.
+
+name: habit-tracker publish
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      repository:
+        required: false
+        type: string
+        default: MagmaOps/habit-tracker
+      registry:
+        required: false
+        type: string
+        default: magmakomer
+    secrets:
+      DOCKERHUB_USERNAME:
+        required: true
+      DOCKERHUB_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: arc-runners
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+
+      - name: Read version from kustomization
+        id: ver
+        run: |
+          set -euo pipefail
+          tag=$(grep -E '^\s+newTag:' k8s/base/kustomization.yaml | awk '{print $2}')
+          if [ -z "$tag" ] || [ "$(echo "$tag" | wc -l)" -ne 1 ]; then
+            echo "::error::Expected exactly one newTag in k8s/base/kustomization.yaml, got: $tag"
+            exit 1
+          fi
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+          echo "::notice title=Target image version::$tag"
+          echo "### Target version: \`$tag\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Versioned tags are immutable. (`latest` is intentionally moved on every publish.)
+      - name: Refuse to overwrite an existing tag
+        env:
+          REF: ${{ inputs.registry }}/habit-tracker:${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          if docker buildx imagetools inspect "$REF" >/dev/null 2>&1; then
+            echo "::error::$REF already exists on Docker Hub. Bump newTag in k8s/base/kustomization.yaml."
+            exit 1
+          fi
+
+      - name: Push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ inputs.registry }}/habit-tracker:${{ steps.ver.outputs.version }}
+            ${{ inputs.registry }}/habit-tracker:latest

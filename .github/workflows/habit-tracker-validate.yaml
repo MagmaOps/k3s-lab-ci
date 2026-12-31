@@ -1,0 +1,103 @@
+# .github/workflows/habit-tracker-validate.yaml
+
+name: habit-tracker validate
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      repository:
+        required: false
+        type: string
+        default: MagmaOps/habit-tracker
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # App: typecheck + tests (in-memory SQLite, no network) + production build
+  # ---------------------------------------------------------------------------
+  habit_tracker_app:
+    runs-on: arc-runners
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+  # ---------------------------------------------------------------------------
+  # Kubernetes base manifests (consumed by k3s-lab)
+  # ---------------------------------------------------------------------------
+  habit_tracker_manifests:
+    runs-on: arc-runners
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: 'v1.35.4'
+
+      - name: Setup Kubeconform
+        uses: bmuschko/setup-kubeconform@v1
+
+      - name: Render manifests
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/rendered
+          kubectl kustomize k8s/base > /tmp/rendered/habit-tracker-base.yaml.tmp
+          mv /tmp/rendered/habit-tracker-base.yaml.tmp /tmp/rendered/habit-tracker-base.yaml
+
+      - name: Validate manifests
+        run: |
+          kubeconform \
+            -summary \
+            -strict \
+            -kubernetes-version 1.35.4 \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            /tmp/rendered/habit-tracker-base.yaml
+
+  # ---------------------------------------------------------------------------
+  # Docker: prove the image builds (no push; publishing is a separate workflow)
+  # ---------------------------------------------------------------------------
+  habit_tracker_image:
+    runs-on: arc-runners
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
